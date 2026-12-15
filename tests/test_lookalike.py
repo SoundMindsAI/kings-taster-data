@@ -450,8 +450,9 @@ class TestSpecAndBuildSkill(unittest.TestCase):
     def test_spec_states_rule_and_version(self):
         with open(os.path.join(REPO, "SPEC.md"), encoding="utf-8") as f:
             spec = f.read()
-        self.assertIn("**Spec version 1.8,", spec)
+        self.assertIn("**Spec version 1.9,", spec)
         self.assertIn("| 1.8 | 2026-11-27 |", spec)
+        self.assertIn("| 1.9 | 2026-12-14 |", spec)
         flat = " ".join(spec.split())
         for needle in ("The lookalike-name check.", "except the right-most label",
                        "replace `0` with `o`; replace `1` with `l`; then repeat replacing `rn` with `m` and `vv` with `w`"):
@@ -471,7 +472,7 @@ class TestSpecAndBuildSkill(unittest.TestCase):
                        "the check is Unknown (`check_failed`), and a live malicious report is a Block that says the list couldn't be read."):
             self.assertIn(needle, flat)
         with open(os.path.join(REPO, "SECURITY.md"), encoding="utf-8") as f:
-            self.assertIn("| `SPEC.md` | 1.8 |", f.read())
+            self.assertIn("| `SPEC.md` | 1.9 |", f.read())
 
     def test_check_skill_states_the_rule(self):
         with open(os.path.join(REPO, "skills", "kings-taster-check.md"), encoding="utf-8") as f:

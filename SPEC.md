@@ -1,6 +1,6 @@
 # King's Taster ("the King's Poison Taster"): public specification
 
-**Spec version 1.8, matches kings-taster-data release format `schema_version: 1` (first signed release: not yet published).**
+**Spec version 1.9, matches kings-taster-data release format `schema_version: 1` (first signed release: not yet published).**
 This document is versioned. It is updated in the same pull request as any change to the release files, the
 schemas or the pipeline, and the version line above says which release it describes.
 
@@ -340,7 +340,9 @@ records each source's HTTP status, response SHA-256 and source date, and require
 canary and a minimum entry count. It then builds **unsigned** `iocs.json`, `latest.json`, `conformance.json`
 and `stats.json`, validates them, and uploads them as a workflow artifact. A source that fails is carried over
 from the previous signed release (marked `carried_over`, with its old date) or, with no previous release, the
-build stops. All actions are pinned to full commit SHAs. The code uses the Python standard library only.
+build stops. Until the first release is published, the scheduled daily build ends with a notice that it is
+awaiting the bootstrap release and builds nothing; the first release is built by a manual run with `bootstrap`
+set. If the repository has other releases but no `kt-latest` pointer, the run fails. All actions are pinned to full commit SHAs. The code uses the Python standard library only.
 
 ### 7.2 Hold queue and circuit breaker
 
@@ -398,6 +400,10 @@ keys.json is published. That file is not published yet.
   If a `keys.json` is present, it is refused until the master public-key pins are published. Once those pins
   are published, a release with no `keys.json` is refused (the bot will treat the list as unverifiable and
   answer Unknown).
+- **Preparing the file.** `python3 -m kt.keys prepare --current-pub config/allowed_signers --out keys.json`
+  (optionally `--next-pub FILE`, `--valid-days N` up to 90) builds the unsigned canonical `keys.json` from public
+  keys only, validates it, and refuses to overwrite an existing file unless `--force` is given. It never reads
+  or needs a private key; the master-key signature is made separately, outside CI.
 
 ### 7.4 Rollback, pause and revocation
 
@@ -559,3 +565,4 @@ entry is revoked in the next signed file, or right away through `paused` or `rev
 | 1.6 | 2026-11-27 | Once the master public-key pins are published, a release with no `keys.json` is refused (the bot will treat the list as unverifiable and answer Unknown). Until the pins are published, a release can still be verified without a `keys.json`, and a `keys.json` that is present is refused. |
 | 1.7 | 2026-11-27 | Builds the daily pipeline health check (§7.5): after each daily build, and again at sign-and-release, it checks shard hashes, canaries, silent sources (starting gaps: 3 days for OSV `MAL-` records, 14 days for CISA KEV), date freshness, and a 50% size-jump hold. The hourly watchdog still alerts after 26 hours and also checks canaries and dates on the pointer files. |
 | 1.8 | 2026-11-27 | Defines the lookalike-name check (§3.3) for packages, repos and links with no network: each name, repo owner and repo name, or link host label except the top-level domain is compared with the popular-name lists, and is a Caution (`lookalike`) if it is one edit apart (both at least 5 characters) or equal after a fixed fold of `0`, `1`, `rn` and `vv`. Exact popular names, IP hosts and non-ASCII labels are skipped. A package uses only its own ecosystem's list. If the list that applies can't be read or is empty, the check is Unknown (`check_failed`), and a live malicious report is a Block that says the list couldn't be read. |
+| 1.9 | 2026-12-14 | Until the first release is published, the scheduled daily build ends green with a notice that it is awaiting the bootstrap release and builds nothing (§7.1); it still fails if other releases exist without the `kt-latest` pointer. Adds `python3 -m kt.keys prepare`, which builds the unsigned `keys.json` from public keys only (§7.3A). |
