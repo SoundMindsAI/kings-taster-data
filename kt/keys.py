@@ -5,13 +5,15 @@ master public keys yet. This module refuses a missing, unsigned or unverifiable
 keys.json. Tests generate throwaway keys in a temporary directory; those keys are
 never committed. This module never generates a master key.
 """
+import argparse
 import base64
+import datetime as dt
 import hashlib
 import json
 import os
 import re
 
-from .common import canonical_json, loads_strict, parse_time, utc_now
+from .common import canonical_json, fmt_time, loads_strict, parse_time, utc_now
 from . import jsonschema_lite
 from .validate import FUTURE_SKEW_SECONDS
 from .verify import PRINCIPALS as DAILY_PRINCIPALS, VerifyError, verify_file
@@ -216,3 +218,98 @@ def verify_keys_file(path, pins_path, now=None, previous_generated_at=None, prev
     if not signing_key_usable(doc, now=now, principal="kings-taster-current"):
         raise KeysError("keys.json has no current signing key that is valid now")
     return doc, raw, signer
+
+
+def read_public_key(path, role):
+    """Public-key blob from a .pub file or from the kings-taster-<role> line of an allowed_signers file.
+
+    Reads one small text file of public keys. Never reads or needs a private key.
+    """
+    principal = ROLE_PRINCIPAL[role]
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read(MAX_BYTES + 1)
+    except (OSError, UnicodeDecodeError) as e:
+        raise KeysError("could not read %s: %s" % (path, e))
+    if len(text) > MAX_BYTES:
+        raise KeysError("%s is over the size cap" % path)
+    found = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if parts[0] == "ssh-ed25519" and len(parts) >= 2:
+            found.append(parts[1])
+        elif parts[0] == principal:
+            if "ssh-ed25519" not in parts[1:-1]:
+                raise KeysError("%s line for %s is not an ssh-ed25519 key" % (path, principal))
+            found.append(parts[parts.index("ssh-ed25519", 1) + 1])
+    if len(found) != 1:
+        raise KeysError("%s must hold exactly one public key for %s" % (path, principal))
+    fingerprint_of(found[0])  # raises KeysError if it is not an ssh-ed25519 blob
+    return found[0]
+
+
+def prepare_keys(current_blob, next_blob=None, now=None, valid_days=90):
+    """The unsigned keys.json document (a dict) for the given public keys, validated."""
+    if not isinstance(valid_days, int) or isinstance(valid_days, bool) or not 1 <= valid_days <= 90:
+        raise KeysError("--valid-days must be a whole number from 1 to 90")
+    now = now or utc_now()
+    end = now + dt.timedelta(days=valid_days)
+    signing = []
+    for role, blob in (("current", current_blob), ("next", next_blob)):
+        if blob is None:
+            continue
+        signing.append({"role": role, "principal": ROLE_PRINCIPAL[role], "algorithm": "ssh-ed25519",
+                        "public_key": blob, "fingerprint": fingerprint_of(blob),
+                        "valid_after": fmt_time(now), "valid_before": fmt_time(end)})
+    doc = {"file_type": "keys", "schema_version": 1, "generated_at": fmt_time(now),
+           "signing_keys": signing, "revoked_keys": []}
+    errs = validate_keys(doc, raw=canonical_json(doc), now=now)
+    if errs:
+        raise KeysError(errs[0])
+    return doc
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python3 -m kt.keys",
+                                 description="Build the unsigned keys.json from public keys only. Signing is a separate step.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    pp = sub.add_parser("prepare", help="write an unsigned canonical keys.json")
+    pp.add_argument("--current-pub", required=True, help=".pub file or allowed_signers file (kings-taster-current line)")
+    pp.add_argument("--next-pub", help=".pub file or allowed_signers file (kings-taster-next line)")
+    pp.add_argument("--out", required=True)
+    pp.add_argument("--valid-days", type=int, default=90, help="window length in days, 1 to 90 (default 90)")
+    pp.add_argument("--now", help="ISO UTC time for generated_at and valid_after (default: now)")
+    pp.add_argument("--force", action="store_true", help="overwrite an existing output file")
+    args = ap.parse_args(argv)
+    try:
+        now = parse_time(args.now) if args.now else None
+    except ValueError as e:
+        print("keys: bad --now: %s" % e)
+        return 2
+    try:
+        cur = read_public_key(args.current_pub, "current")
+        nxt = read_public_key(args.next_pub, "next") if args.next_pub else None
+        doc = prepare_keys(cur, nxt, now=now, valid_days=args.valid_days)
+        raw = canonical_json(doc)
+        if len(raw) > MAX_BYTES:
+            raise KeysError("keys.json would be over the size cap")
+        try:
+            with open(args.out, "wb" if args.force else "xb") as f:
+                f.write(raw)
+        except FileExistsError:
+            raise KeysError("%s exists; pass --force to overwrite it" % args.out)
+        except OSError as e:
+            raise KeysError("could not write %s: %s" % (args.out, e))
+    except KeysError as e:
+        print("keys: refused: %s" % e)
+        return 1
+    print("keys: wrote unsigned %s (%d bytes); sign it outside CI with namespace %s"
+          % (args.out, len(raw), NAMESPACE))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -66,9 +66,17 @@ jobs:
           elif [ "$BOOTSTRAP" = "true" ]; then
             echo "mode=bootstrap" >> "$GITHUB_OUTPUT"
           else
-            echo "No previous release and bootstrap not requested"; exit 1
+            lrc=0; listing="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 5 --json tagName)" || lrc=$?
+            if [ "$lrc" -ne 0 ]; then echo "could not list releases; not treating the repository as empty"; exit 1; fi
+            if [ "$listing" = "[]" ]; then
+              echo "mode=awaiting" >> "$GITHUB_OUTPUT"
+              echo "::notice::Awaiting bootstrap release: no signed release has been published yet; nothing to build."
+              exit 0
+            fi
+            echo "No kt-latest pointer, but other releases exist, and bootstrap not requested"; exit 1
           fi
       - name: Build unsigned release files
+        if: steps.prev.outputs.mode != 'awaiting'
         env:
           MODE: ${{ steps.prev.outputs.mode }}
           FORCE_PAUSE: ${{ inputs.force_pause }}
@@ -85,6 +93,7 @@ jobs:
           fi
           python3 -E -s -m kt.report work/release/build-report.json >> "$GITHUB_STEP_SUMMARY"
       - name: Pipeline health check
+        if: steps.prev.outputs.mode != 'awaiting'
         env:
           MODE: ${{ steps.prev.outputs.mode }}
         run: |
@@ -98,7 +107,8 @@ jobs:
             10) echo "::warning::pipeline health: hold for review"; exit 0 ;;
             *) exit "$rc" ;;
           esac
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: steps.prev.outputs.mode != 'awaiting'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kt-release-unsigned
           path: |

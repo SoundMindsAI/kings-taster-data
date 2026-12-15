@@ -1,6 +1,8 @@
 """keys.json format and verification. Throwaway keys are made in a temp dir and never committed."""
 import datetime as dt
 import os
+import io
+import contextlib
 import shutil
 import subprocess
 import unittest
@@ -61,6 +63,13 @@ def write_keys(d, doc):
     with open(path, "wb") as f:
         f.write(canonical_json(doc))
     return path
+
+
+def run_prepare(*args):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = K.main(["prepare"] + list(args))
+    return rc, out.getvalue()
 
 
 @unittest.skipUnless(HAVE_SSH, "ssh-keygen not installed")
@@ -239,3 +248,89 @@ class TestKeys(unittest.TestCase):
                                 principals=K.ROOT_PRINCIPALS, data=raw)
         self.assertEqual(signer, "kings-taster-root")
 
+
+@unittest.skipUnless(HAVE_SSH, "ssh-keygen not installed")
+class TestPrepare(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tmpdir(self)
+        self.root_priv, self.root_pub = keygen(self.tmp, "root")
+        self.cur_priv, self.cur_pub = keygen(self.tmp, "current")
+        self.nxt_priv, self.nxt_pub = keygen(self.tmp, "next")
+        self.pins = os.path.join(self.tmp, "root_pins")
+        write_pins(self.pins, self.root_pub)
+        self.out = os.path.join(self.tmp, "keys.json")
+        self.now = fmt_time(T0)
+
+    def allowed(self, with_next=True):
+        p = os.path.join(self.tmp, "allowed_signers")
+        with open(p, "w") as f:
+            f.write('# test\nkings-taster-current namespaces="kings-taster" %s c\n' % self.cur_pub)
+            if with_next:
+                f.write('kings-taster-next namespaces="kings-taster" %s\n' % self.nxt_pub)
+        return p
+
+    def test_round_trip_from_allowed_signers(self):
+        al = self.allowed()
+        rc, msg = run_prepare("--current-pub", al, "--next-pub", al, "--out", self.out, "--now", self.now)
+        self.assertEqual(rc, 0, msg)
+        with open(self.out, "rb") as f:
+            raw = f.read()
+        doc = K.loads_strict(raw)
+        self.assertEqual(raw, canonical_json(doc))
+        self.assertEqual([k["role"] for k in doc["signing_keys"]], ["current", "next"])
+        self.assertEqual(doc["signing_keys"][0]["public_key"], blob(self.cur_pub))
+        self.assertEqual(K.validate_keys(doc, raw=raw, now=T0), [])
+        sign_file(self.out, self.root_priv)
+        d, _, signer = K.verify_keys_file(self.out, self.pins, now=T0 + dt.timedelta(hours=1))
+        self.assertEqual(signer, "kings-taster-root")
+        self.assertEqual(d, doc)
+
+    def test_pub_file_and_default_window(self):
+        rc, msg = run_prepare("--current-pub", self.cur_priv + ".pub", "--out", self.out, "--now", self.now)
+        self.assertEqual(rc, 0, msg)
+        with open(self.out, "rb") as f:
+            doc = K.loads_strict(f.read())
+        k = doc["signing_keys"][0]
+        self.assertEqual(parse_time(k["valid_before"]) - parse_time(k["valid_after"]), dt.timedelta(days=90))
+        self.assertEqual(doc["revoked_keys"], [])
+
+    def test_refuses_overwrite_unless_forced(self):
+        al = self.allowed(False)
+        with open(self.out, "wb") as f:
+            f.write(b"keep")
+        rc, msg = run_prepare("--current-pub", al, "--out", self.out, "--now", self.now)
+        self.assertEqual(rc, 1)
+        self.assertIn("--force", msg)
+        with open(self.out, "rb") as f:
+            self.assertEqual(f.read(), b"keep")
+        rc, _ = run_prepare("--current-pub", al, "--out", self.out, "--now", self.now, "--force")
+        self.assertEqual(rc, 0)
+
+    def test_refuses_long_or_bad_windows(self):
+        al = self.allowed(False)
+        for days in ("91", "0", "-5"):
+            with self.subTest(days=days):
+                rc, _ = run_prepare("--current-pub", al, "--out", self.out, "--now", self.now, "--valid-days", days)
+                self.assertEqual(rc, 1)
+                self.assertFalse(os.path.exists(self.out))
+
+    def test_missing_or_wrong_key_refused(self):
+        al = self.allowed(False)
+        rc, _ = run_prepare("--current-pub", al, "--next-pub", al, "--out", self.out, "--now", self.now)
+        self.assertEqual(rc, 1)  # no kings-taster-next line
+        rc, _ = run_prepare("--current-pub", self.cur_priv, "--out", self.out, "--now", self.now)
+        self.assertEqual(rc, 1)  # a private key file is not a public key
+        rc, _ = run_prepare("--current-pub", os.path.join(self.tmp, "nope"), "--out", self.out)
+        self.assertEqual(rc, 1)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_same_key_twice_refused(self):
+        rc, _ = run_prepare("--current-pub", self.cur_priv + ".pub", "--next-pub", self.cur_priv + ".pub",
+                            "--out", self.out, "--now", self.now)
+        self.assertEqual(rc, 1)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_committed_allowed_signers_prepares(self):
+        rc, msg = run_prepare("--current-pub", os.path.join(REPO, "config", "allowed_signers"),
+                              "--out", self.out)
+        self.assertEqual(rc, 0, msg)
